@@ -25,6 +25,16 @@ pub enum VarintError {
     NonCanonical,
 }
 
+/// Returns the encoded byte length of `value` under [`compress`].
+pub fn encoded_len(mut value: u64) -> usize {
+    let mut len = 1usize;
+    while value > 127 {
+        len += 1;
+        value >>= 7;
+    }
+    len
+}
+
 /// Appends the compressed form of `value` to `out` (C++ `CompressInteger`).
 pub fn push_compressed(out: &mut Vec<u8>, mut value: u64) {
     while value > 127 {

@@ -88,6 +88,7 @@ impl<'a> Reader<'a> {
 
 /// A payload field: how it is written by the C++ builder and read by the C++ parser.
 trait Field: Sized {
+    fn encoded_len(&self) -> usize;
     fn put(&self, out: &mut Vec<u8>);
     fn get(r: &mut Reader<'_>, name: &'static str) -> Result<Self, DecodeError>;
 }
@@ -95,6 +96,9 @@ trait Field: Sized {
 macro_rules! unsigned_field {
     ($($t:ty),*) => {$(
         impl Field for $t {
+            fn encoded_len(&self) -> usize {
+                varint::encoded_len(u64::from(*self))
+            }
             fn put(&self, out: &mut Vec<u8>) {
                 varint::push_compressed(out, u64::from(*self));
             }
@@ -109,6 +113,9 @@ unsigned_field!(u8, u16, u32, u64);
 
 /// C++ passes `int` through `(uint64_t)`: negative values sign-extend to ten bytes.
 impl Field for i32 {
+    fn encoded_len(&self) -> usize {
+        varint::encoded_len(i64::from(*self) as u64)
+    }
     fn put(&self, out: &mut Vec<u8>) {
         varint::push_compressed(out, i64::from(*self) as u64);
     }
@@ -120,6 +127,9 @@ impl Field for i32 {
 
 /// C++ passes `int64_t` through `CompressInteger(uint64_t)`: two's complement reinterpretation.
 impl Field for i64 {
+    fn encoded_len(&self) -> usize {
+        varint::encoded_len(*self as u64)
+    }
     fn put(&self, out: &mut Vec<u8>) {
         varint::push_compressed(out, *self as u64);
     }
@@ -129,6 +139,9 @@ impl Field for i64 {
 }
 
 impl Field for Str255 {
+    fn encoded_len(&self) -> usize {
+        self.len().saturating_add(1)
+    }
     fn put(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(self.as_bytes());
         out.push(0);
@@ -151,6 +164,9 @@ impl Field for Str255 {
 /// (The C++ parser always consumes at least one varint, reading a phantom zero from the zero-padded
 /// packet buffer when the list is empty; the reference decodes an empty tail as an empty list.)
 impl Field for Vec<i32> {
+    fn encoded_len(&self) -> usize {
+        self.iter().fold(0usize, |acc, k| acc.saturating_add(k.encoded_len()))
+    }
     fn put(&self, out: &mut Vec<u8>) {
         for k in self {
             k.put(out);
@@ -167,6 +183,9 @@ impl Field for Vec<i32> {
 
 /// SendMany amount tail. Zero is rejected: C++ stops reading at the first zero amount.
 impl Field for Vec<u64> {
+    fn encoded_len(&self) -> usize {
+        self.iter().fold(0usize, |acc, a| acc.saturating_add(varint::encoded_len(*a)))
+    }
     fn put(&self, out: &mut Vec<u8>) {
         for a in self {
             varint::push_compressed(out, *a);
@@ -212,6 +231,22 @@ macro_rules! payloads {
             /// Variant name.
             pub fn name(&self) -> &'static str {
                 match self { $(Payload::$name { .. } => stringify!($name),)* }
+            }
+            fn fields_encoded_len(&self) -> usize {
+                match self {$(
+                    Payload::$name { $($f),* } => {
+                        #[allow(unused_mut)]
+                        let mut len = 0usize;
+                        $( len = len.saturating_add(Field::encoded_len($f)); )*
+                        len
+                    }
+                )*}
+            }
+            /// Exact encoded byte length of this payload (saturating at `usize::MAX`).
+            pub fn encoded_len(&self) -> usize {
+                varint::encoded_len(u64::from(self.version()))
+                    .saturating_add(varint::encoded_len(u64::from(self.type_id())))
+                    .saturating_add(self.fields_encoded_len())
             }
             fn put_fields(&self, _out: &mut Vec<u8>) {
                 match self {$(
@@ -345,12 +380,17 @@ pub fn encode(p: &Payload) -> Vec<u8> {
     out
 }
 
-/// Like [`encode`] but refuses payloads the node could not parse (over [`MAX_PAYLOAD_LEN`]).
+/// Like [`encode`] but refuses payloads the node could not parse (over [`MAX_PAYLOAD_LEN`])
+/// without allocating an oversized output buffer.
 pub fn try_encode(p: &Payload) -> Result<Vec<u8>, EncodeError> {
-    let out = encode(p);
-    if out.len() > MAX_PAYLOAD_LEN {
-        return Err(EncodeError::PayloadTooLarge(out.len()));
+    let len = p.encoded_len();
+    if len > MAX_PAYLOAD_LEN {
+        return Err(EncodeError::PayloadTooLarge(len));
     }
+    let mut out = Vec::with_capacity(len);
+    varint::push_compressed(&mut out, u64::from(p.version()));
+    varint::push_compressed(&mut out, u64::from(p.type_id()));
+    p.put_fields(&mut out);
     Ok(out)
 }
 
