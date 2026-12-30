@@ -537,7 +537,7 @@ impl ActivationState {
         self.pending.retain(|p| p.feature_id != feature_id);
         self.pending.push(PendingActivation { feature_id, activation_block, min_client_version });
         if !supported {
-            self.alerts_raised += 1;
+            self.alerts_raised = self.alerts_raised.saturating_add(1);
         }
         ActivateOutcome::Accepted { supported }
     }
@@ -551,7 +551,7 @@ impl ActivationState {
             return DeactivateOutcome::Refused;
         };
         self.params.set(f.write_param(), NEVER_BLOCK);
-        self.alerts_raised += 1;
+        self.alerts_raised = self.alerts_raised.saturating_add(1);
         DeactivateOutcome::Done
     }
 

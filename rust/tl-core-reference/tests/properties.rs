@@ -356,6 +356,33 @@ fn size_limits() {
     assert_eq!(decode(&vec![0; MAX_PAYLOAD_LEN + 1]), Err(DecodeError::PayloadTooLarge(MAX_PAYLOAD_LEN + 1)));
     let small = Payload::SendMany { property_id: 1, amounts: vec![3; 10] };
     assert_eq!(try_encode(&small), Ok(encode(&small)));
+    assert_eq!(small.encoded_len(), encode(&small).len());
+    // Exact length matches encode().len() across all variants.
+    for p in corpus(10) {
+        assert_eq!(p.encoded_len(), encode(&p).len(), "{}", p.name());
+    }
+    // Big oversized payload fails pre-allocation check with exact encoded length.
+    let expected_len = 2 + 1 + 7000 * 10;
+    assert_eq!(try_encode(&big), Err(EncodeError::PayloadTooLarge(expected_len)));
+}
+
+#[test]
+fn from_hex_rejects_signs_and_non_hex() {
+    assert_eq!(tl_core_reference::from_hex("00ffAB"), Some(vec![0x00, 0xff, 0xab]));
+    for bad in ["+0", "+1", "+0+1+f", "-1", " 0", "0 ", "0x", "00zz", "0"] {
+        assert_eq!(tl_core_reference::from_hex(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn alerts_raised_saturates_without_overflow() {
+    use tl_core_reference::rules::{ActivationState, Network};
+    let mut st = ActivationState::new(Network::Regtest);
+    st.alerts_raised = u32::MAX;
+    assert!(st.activate(99, 300, 1, 250).as_bool());
+    assert_eq!(st.alerts_raised, u32::MAX);
+    assert_eq!(st.deactivate(8, 250), tl_core_reference::rules::DeactivateOutcome::Done);
+    assert_eq!(st.alerts_raised, u32::MAX);
 }
 
 #[test]
